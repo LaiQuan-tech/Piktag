@@ -77,6 +77,24 @@
 - 送審:創辦人在 App Store Connect 送 1.0.12,選「手動發布」;Android 從
   internal 升 production 時先不放出(或切換日再升)。
 
+### 補到最新(2026-12-18)
+- main(至 733dfd95)已併入 `migrate/db-uamg`。main 新增的 `hf-shadow` 排程寫死
+  舊庫網址,已在分支改成 uamg。mobile `tsc --noEmit` 0 錯。
+- 目標庫已套用 `20261118010000_embedding_v2_shadow.sql`;部署 7 支 function:
+  auto-link-concepts、extract-search-intent、generate-ask-title、
+  generate-icebreaker、hf-shadow(新)、scan-business-card、suggest-tags。
+  兩庫 function 皆 29 支,verify_jwt 一致。HF_TOKEN 兩庫都沒設。
+- 重新逐條比對:來源的 58 表、欄位預設、141 函式內容、約束、索引、觸發器、RLS、
+  policy、表與函式權限、realtime、bucket,目標全部具備,0 缺漏。
+- **踩坑:`db push` 用登入角色時吃不到 postgres 的 search_path**,未加 schema 的
+  `vector` 會報 type does not exist。之後用到 pgvector 的 migration 開頭要寫
+  `SET search_path = public, extensions;`。
+- 資料仍是 11/16 快照(切換日重灌);auth 設定這次沒有重新比對,切換日由 CI 同步。
+- 1.0.12 尚未重建:11/15 的 Android 版不含工具化精簡,切換前要從分支重建。
+- **切換條件未滿足**:iOS 因 Apple 協議/帳號轉移出不了新版,App Store 現行 1.0.10
+  連舊庫;近 30 天 7 位活躍會員有 4 位用 iOS,切換後他們會失效。
+- 切換前若 main 又有 migration / function 變更,重做本節。
+
 ## 階段 3 切換日(停機約 30-60 分鐘)
 8. 凍結舊庫:停 cron、撤 anon/authenticated 寫入。
 9. 先比對來源有無 11/16 後的新 migration,有就補到目標並重跑權限比對。

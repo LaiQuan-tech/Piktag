@@ -15,6 +15,11 @@
 -- Idempotent throughout. Live probe 2026-11-18: tag_concepts.id is uuid,
 -- 646 concepts, embedding_v2 / concept_judge_shadow did not exist.
 
+-- `db push` via the CLI login role (uamg, no DB password) does not inherit
+-- postgres' role-level search_path, so pgvector in `extensions` is invisible
+-- without this. Already applied on kbwf, where it changes nothing.
+SET search_path = public, extensions;
+
 -- ── 1. embedding_v2 on tag_concepts ────────────────────────────────────
 -- `vector` referenced unqualified, same as tag_concepts.embedding
 -- (20260328020000) — pgvector resolves via the migration search_path.
