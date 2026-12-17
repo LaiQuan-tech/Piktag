@@ -7,7 +7,8 @@
 //      start or background → foreground).
 //
 // Before this helper existed, App.tsx's push handler only routed
-// `type === 'chat'` and silently dropped every other type, so a tap on
+// `type === 'chat'` (chat UI removed 2026-11-18; chat now routes here
+// too, to Notifications) and silently dropped every other type, so a tap on
 // a `follow` / `tag_added` / `biolink_click` push opened the app but
 // went nowhere. The in-app handler (NotificationsScreen) already had
 // full routing — extracting it here lets the OS-tap path reuse it.
@@ -108,37 +109,23 @@ export async function routeFromNotification(
     return;
   }
 
-  // ask_bridge — "Bob 認識 #律師 的朋友". The press should land
-  // somewhere the user can actually act: their own active Ask's
-  // detail page, where they can read the full bridge list and tap
-  // a bridge friend to message them. For v1 we don't have a
-  // dedicated Ask detail screen, so route to Connections (home)
-  // — the bridge list is in `data.bridge_names`, and the
-  // long-press handler already lets users dig in.
-  if (type === 'ask_bridge') {
-    navigation.navigate('Main', { screen: 'HomeTab' } as any);
-    return;
-  }
-
-  // ask_prompt — "今天想要什麼？". Tapping it should open the
-  // Ask create modal directly. The AskCreateModal lives inside
-  // AskStoryRow on the connections screen and on the profile
-  // screen; rather than coupling routing to the modal lifecycle,
-  // route to HomeTab and let the user tap the "+ Ask" circle on
-  // the rail. (A future polish: deep-link straight to the modal.)
-  if (type === 'ask_prompt') {
-    navigation.navigate('Main', { screen: 'HomeTab' } as any);
-    return;
-  }
-
-  // ask_web_reply — a non-member replied to the viewer's own Ask via
-  // the pikt.ag/a/<id> share page. The reply lives inside the
-  // view-own AskCreateModal (opened by tapping the "your Ask" circle
-  // on the rail), same entry point as ask_prompt/ask_bridge — no
-  // dedicated Ask detail screen exists yet, so route to HomeTab and
-  // let the user tap their own Ask circle to see the web-replies list.
-  if (type === 'ask_web_reply') {
-    navigation.navigate('Main', { screen: 'HomeTab' } as any);
+  // Ask notifications. The Ask UI (story row, create modal, view sheet)
+  // was taken down from this client 2026-11-18 (phase 2 of the personal
+  // network tool simplification). The server still writes these rows for
+  // old app versions, so a tap must never open Ask UI or a dead route:
+  //   * ask_posted    — carries data.actor_user_id (the asker). Not handled
+  //                     here on purpose: it falls through to the generic
+  //                     user-centric branch below and lands on the asker's
+  //                     FriendDetail / UserDetail.
+  //   * ask_bridge    — about the viewer's OWN Ask; data has only
+  //                     bridge_names / tags, no user id to land on.
+  //   * ask_prompt    — weekly "what do you need?" nudge to create an Ask.
+  //   * ask_web_reply — a non-member replied to the viewer's own Ask via
+  //                     pikt.ag/a/<id>; no member user id exists.
+  // The last three have no person and no in-app surface left, so they land
+  // on Notifications (a no-op when tapped from NotificationsScreen itself).
+  if (type === 'ask_bridge' || type === 'ask_prompt' || type === 'ask_web_reply') {
+    navigation.navigate('Notifications');
     return;
   }
 
@@ -152,40 +139,23 @@ export async function routeFromNotification(
   }
 
   // reconnect_suggest — "Eva 也標了 #X #Y — 你們很久沒聊了".
-  // The whole magic moment is the "wait, I forgot we had this in
-  // common" jolt + the friction-free path to actually message them.
-  // 2026-07-03 (founder: 喚醒沉睡人脈): route STRAIGHT into the
-  // conversation with icebreakers armed — the old FriendDetail landing
-  // added two decisions (find the 訊息 button, then face a blank box)
-  // between the jolt and the message. Same get_or_create_conversation
-  // RPC FriendDetail's own message CTA uses; ChatThread self-hydrates
-  // the header from just a conversationId (the chat-push path already
-  // relies on that). On any failure, fall through to the profile.
+  // Used to open a ChatThread with icebreakers armed (2026-07-03). The
+  // chat UI was taken down 2026-11-18 (PikTag back to a personal
+  // network tool, phase 1), so ChatThread no longer exists as a route.
+  // Land on the friend's profile instead: hint the user id and let the
+  // generic user-id branch below resolve FriendDetail vs UserDetail.
   if (type === 'reconnect_suggest' && typeof data.friend_id === 'string') {
-    try {
-      const { data: conv, error } = await supabase.rpc('get_or_create_conversation', {
-        other_user_id: data.friend_id,
-      });
-      if (!error && conv) {
-        const conversationId =
-          typeof conv === 'string'
-            ? conv
-            : (conv as any)?.id ?? (conv as any)?.conversation_id ?? conv;
-        navigation.navigate('ChatThread', {
-          conversationId,
-          otherUserId: data.friend_id,
-          // Force the icebreaker suggestions regardless of the thread's
-          // own dormancy math — the nudge IS the dormancy signal.
-          suggestIcebreakers: true,
-        });
-        return;
-      }
-    } catch {
-      /* fall through to the profile route below */
-    }
-    // Fallback: let the generic user-id branch below resolve
-    // FriendDetail vs UserDetail. We just hint userId via data.
     data.connected_user_id = data.friend_id;
+  }
+
+  // chat — message push from send-chat-push (still sent by the server for
+  // old app versions). The chat UI is gone from this client (2026-11-18),
+  // so there is no thread to open. Land on Notifications rather than the
+  // sender's profile or a dead route. From NotificationsScreen itself
+  // this navigate is a no-op.
+  if (type === 'chat') {
+    navigation.navigate('Notifications');
+    return;
   }
 
   // 2. Biolink-click → aggregate analytics, not the clicker's profile

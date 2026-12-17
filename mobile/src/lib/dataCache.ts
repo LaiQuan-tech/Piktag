@@ -11,7 +11,12 @@ export const CACHE_KEYS = {
   AUTH_PROFILE: 'authProfile',
   // ── Offline surfaces, round 2 (founder 2026-08-06: 通知 / 搜尋 /
   //    聊天歷史 / QR must all survive a venue with no signal) ──
-  // Inbox conversation list (ChatList).
+  // CHAT_INBOX / CHAT_THREADS / CHAT_SEND_QUEUE: the chat UI was taken
+  // down 2026-11-18 and nothing writes these keys any more. The
+  // definitions STAY so clearPersistentCaches() (which iterates this
+  // object) still sweeps the snapshots — including unsent DM bodies —
+  // that older builds left on disk. Do not delete them.
+  // Inbox conversation list (was ChatList).
   CHAT_INBOX: 'chatInbox',
   // Recent messages per conversation, as ONE map under ONE key — see
   // the bounds below. A key-per-conversation scheme would escape
@@ -19,7 +24,8 @@ export const CACHE_KEYS = {
   // the previous account's DMs would survive a sign-out on a shared
   // device. That is not a tradeoff we are willing to make.
   CHAT_THREADS: 'chatThreads',
-  // Popular-tags bootstrap for the Search default surface.
+  // Search's own-network index snapshot ({ v: 2, people }). Held the
+  // popular-tags bootstrap before 2026-11-18; readers check `v`.
   SEARCH_BOOTSTRAP: 'searchBootstrap',
   // The viewer's OWN scannable QR card (CameraScanScreen show mode).
   MY_QR: 'myQr',
@@ -84,9 +90,12 @@ export const CACHE_KEYS = {
   // had no snapshot at all, so every card scanned at an event vanished
   // from the offline friends list with no explanation.
   LOCAL_CONTACTS: 'localContacts',
-  // Which Asks this viewer has already opened (AskStoryRow). Was the
+  // Which Asks this viewer has already opened (was AskStoryRow). Was the
   // device-global `piktag_viewed_ask_ids`, so A's read state greyed out
-  // B's unread Asks.
+  // B's unread Asks. The Ask UI was taken down 2026-11-18 and nothing
+  // writes this key any more. The definition STAYS so
+  // clearPersistentCaches() (which iterates this object) still sweeps the
+  // snapshots older builds left on disk. Do not delete it.
   VIEWED_ASKS: 'viewedAsks',
   // The connection id of the last post-event burst we offered to batch
   // tag (lib/burstTag). Was `piktag_burst_tag_prompted_v1` and held one
@@ -239,70 +248,6 @@ export async function getPersistentCache<T>(
     return (parsed?.data ?? null) as T | null;
   } catch {
     return null;
-  }
-}
-
-// ── Chat-history bounds ──────────────────────────────────────────────
-// Reading past threads offline is worth real disk; the WHOLE archive is
-// not. We keep the most recently touched conversations only, and only
-// the tail of each one — enough to reopen a thread at a venue and
-// remember what was said, nowhere near "sync the account to the phone".
-// 20 x 30 x ~200 bytes ≈ 120 KB worst case.
-export const CHAT_THREAD_CACHE_MAX_CONVERSATIONS = 20;
-export const CHAT_THREAD_CACHE_MAX_MESSAGES = 30;
-
-type ThreadCacheEntry<T> = { updatedAt: number; messages: T[] };
-type ThreadCacheMap<T> = Record<string, ThreadCacheEntry<T>>;
-
-/**
- * Recent messages for ONE conversation, out of the single per-user
- * CHAT_THREADS map. Newest-first, exactly as the thread screen holds
- * them.
- */
-export async function getPersistentThreadMessages<T>(
-  userId: string | null | undefined,
-  conversationId: string,
-): Promise<T[] | null> {
-  if (!userId || !conversationId) return null;
-  const map = await getPersistentCache<ThreadCacheMap<T>>(CACHE_KEYS.CHAT_THREADS, userId);
-  const entry = map?.[conversationId];
-  return Array.isArray(entry?.messages) ? entry.messages : null;
-}
-
-/**
- * Write the tail of one conversation, pruning the map back to the N
- * most recently written conversations. Read-modify-write on a single
- * key — the whole point is that sign-out can wipe it in one call.
- */
-export async function setPersistentThreadMessages<T>(
-  userId: string | null | undefined,
-  conversationId: string,
-  messages: T[],
-): Promise<void> {
-  if (!userId || !conversationId) return;
-  try {
-    const existing =
-      (await getPersistentCache<ThreadCacheMap<T>>(CACHE_KEYS.CHAT_THREADS, userId)) ?? {};
-    const next: ThreadCacheMap<T> = {
-      ...existing,
-      [conversationId]: {
-        updatedAt: Date.now(),
-        messages: messages.slice(0, CHAT_THREAD_CACHE_MAX_MESSAGES),
-      },
-    };
-    const ids = Object.keys(next);
-    if (ids.length > CHAT_THREAD_CACHE_MAX_CONVERSATIONS) {
-      const keep = ids
-        .sort((a, b) => (next[b]?.updatedAt ?? 0) - (next[a]?.updatedAt ?? 0))
-        .slice(0, CHAT_THREAD_CACHE_MAX_CONVERSATIONS);
-      const pruned: ThreadCacheMap<T> = {};
-      for (const id of keep) pruned[id] = next[id];
-      await setPersistentCache(CACHE_KEYS.CHAT_THREADS, userId, pruned);
-      return;
-    }
-    await setPersistentCache(CACHE_KEYS.CHAT_THREADS, userId, next);
-  } catch {
-    // Best-effort, same contract as every other write here.
   }
 }
 
@@ -582,9 +527,17 @@ export async function mergePersistentFriendDetails<T extends object>(
 export async function clearPersistentCaches(userId: string | null | undefined): Promise<void> {
   if (!userId) return;
   try {
-    await AsyncStorage.multiRemove(
-      Object.values(CACHE_KEYS).map((key) => persistKey(key, userId)),
-    );
+    await AsyncStorage.multiRemove([
+      ...Object.values(CACHE_KEYS).map((key) => persistKey(key, userId)),
+      // Device-global unsent-DM queue from before 2026-08-08. Its purge
+      // used to run when a chat thread mounted (lib/chatSendQueue); with
+      // the chat UI gone (2026-11-18) sign-out is the remaining sweep.
+      'piktag_chat_send_queue_v1',
+      // Device-global viewed-Ask ids from before the per-user
+      // VIEWED_ASKS key. AskStoryRow purged it on mount; with the Ask UI
+      // gone (2026-11-18) sign-out is the remaining sweep.
+      'piktag_viewed_ask_ids',
+    ]);
   } catch {
     // best-effort
   }

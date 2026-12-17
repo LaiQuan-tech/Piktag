@@ -18,6 +18,7 @@ import ErrorBoundary from './src/components/ErrorBoundary';
 import OfflineBanner from './src/components/OfflineBanner';
 import { supabase } from './src/lib/supabase';
 import { routeFromNotification } from './src/lib/notificationRouter';
+import { isRetiredNotificationType } from './src/lib/notificationTypes';
 import { refreshSharedLocationIfNeeded } from './src/lib/sharedLocation';
 import { touchLastActive } from './src/lib/pushNotifications';
 
@@ -39,13 +40,31 @@ import { touchLastActive } from './src/lib/pushNotifications';
 void applyStoredAnalyticsOptIn();
 
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true,
-    shouldPlaySound: true,
-    shouldSetBadge: true,
-    // Kept for backward compat with older expo-notifications versions.
-    shouldShowAlert: true,
-  } as any),
+  // Retired types (chat / Ask — taken off this client 2026-11-18, but the
+  // server still pushes them for old app versions) get no foreground
+  // banner, sound or badge: there is nothing behind them to open. A
+  // background push is displayed by the OS before JS runs, so that case
+  // cannot be filtered here; a tap on it is routed safely by
+  // notificationRouter.
+  handleNotification: async (notification) => {
+    const type = (notification?.request?.content?.data as any)?.type;
+    if (isRetiredNotificationType(typeof type === 'string' ? type : null)) {
+      return {
+        shouldShowBanner: false,
+        shouldShowList: false,
+        shouldPlaySound: false,
+        shouldSetBadge: false,
+        shouldShowAlert: false,
+      } as any;
+    }
+    return {
+      shouldShowBanner: true,
+      shouldPlaySound: true,
+      shouldSetBadge: true,
+      // Kept for backward compat with older expo-notifications versions.
+      shouldShowAlert: true,
+    } as any;
+  },
 });
 
 // Sentry DSN comes from EXPO_PUBLIC_SENTRY_DSN, substituted into the JS
@@ -101,7 +120,8 @@ const linking = {
       // fell back to HomeTab's default route (Connections) and a
       // `pikt.ag/<username>` profile deep link silently landed on the home
       // screen. Keep this block in sync with RootStack's screen names.
-      FriendDetail: 'friend/:id',
+      // Param name must match what FriendDetailScreen reads from route.params.
+      FriendDetail: 'friend/:friendId',
       CameraScan: 'scan',
       ScanResult: 'scan-result',
       // Single-segment username catch-all for the pikt.ag/<username> profile
@@ -221,31 +241,12 @@ function AppInner() {
       const nav = navigationRef.current as any;
       if (!nav) return;
 
-      // chat type stays special-cased and routes STRAIGHT to ChatThread.
-      // ChatThread is a RootStack screen (moved there in the 2026-06-24 nav
-      // refactor), so the old nested Main→SearchTab→ChatThread form no longer
-      // resolves — SearchStack has no ChatThread route, the action doesn't
-      // bubble to RootStack, and the user lands on SearchMain with the
-      // conversationId dropped. Match the in-app callers (ChatList /
-      // UserDetail / FriendDetail) which navigate('ChatThread', …) directly.
-      if (type === 'chat' && data?.conversationId) {
-        // Pass the sender identity through when the payload carries it
-        // (send-chat-push added senderId/senderName/senderAvatar
-        // 2026-07-02) so ChatThread's header renders instantly. Older
-        // pushes without the fields still work — ChatThread self-heals
-        // the other participant from the conversation row.
-        nav.navigate('ChatThread', {
-          conversationId: data.conversationId,
-          ...(data.senderId
-            ? {
-                otherUserId: data.senderId,
-                otherDisplayName: data.senderName ?? undefined,
-                otherAvatarUrl: data.senderAvatar ?? null,
-              }
-            : {}),
-        });
-        return;
-      }
+      // chat type used to route STRAIGHT to ChatThread. The chat UI was
+      // taken down 2026-11-18 (phase 1 of the tool simplification) and
+      // ChatThread is no longer a registered route, but send-chat-push
+      // still fires for old app versions. `chat` now goes through
+      // routeFromNotification like everything else, which lands it on
+      // Notifications — never on a missing route.
 
       // All other types (follow / tag_added / tag_trending / biolink_click /
       // ask_posted / birthday / anniversary / friend / recommendation / …)
@@ -298,7 +299,7 @@ function AppInner() {
                   // mounts — `onStateChange` only fires on transitions,
                   // so without this we'd miss the landing screen of
                   // every session.
-                  const route = navigationRef.getCurrentRoute();
+                  const route = navigationRef.getCurrentRoute() as { name: string; params?: object } | undefined;
                   if (route?.name) {
                     trackScreen(route.name, route.params as Record<string, unknown> | undefined);
                   }
@@ -308,7 +309,7 @@ function AppInner() {
                   // tab switch, modal present). `getCurrentRoute()`
                   // resolves the deepest active leaf, which is what we
                   // want for screen-level analytics.
-                  const route = navigationRef.getCurrentRoute();
+                  const route = navigationRef.getCurrentRoute() as { name: string; params?: object } | undefined;
                   if (route?.name) {
                     trackScreen(route.name, route.params as Record<string, unknown> | undefined);
                   }
